@@ -1,0 +1,64 @@
+# =============================
+# Node.js / TypeScript project
+# =============================
+
+# Dependencies
+node_modules/
+pnpm-lock.yaml
+package-lock.json
+yarn.lock
+
+# Build output
+dist/
+build/
+out/
+
+# TypeScript
+*.tsbuildinfo
+
+# Prisma
+/dev.db
+/prisma/dev.db
+prisma/migrations/*/migration.sql.bak
+prisma/*.log
+prisma/*.tmp
+
+# Environment & local settings
+.env.local
+.env.*.local
+
+# Logs
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.log
+
+# IDE / Editor
+.vscode/
+.idea/
+*.code-workspace
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*.swo
+
+# Backup files
+*~
+*.bak
+
+# Type-check caches
+.cache/
+.parcel-cache/
+
+# =============================
+# Generated Prisma artifacts
+# =============================
+/node_modules/.pnpm/@prisma+client@*
+/node_modules/.prisma/

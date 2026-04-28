@@ -1,0 +1,656 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// NOTE: SQLite nepodporuje enumy v Prisme – používame String s dohodnutými hodnotami.
+// Role: "STUDENT" | "TEACHER" | "STUDY_OFFICE" | "ADMIN" | "DEPT_ADMIN"
+// SlotType: "LECTURE" | "LAB" | "SEMINAR"
+// Weekday: "MON"|"TUE"|"WED"|"THU"|"FRI"|"SAT"|"SUN"
+
+// ===== Core users =====
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  role         String
+  firstName    String
+  lastName     String
+  status       String    @default("ACTIVE") // ACTIVE | BLOCKED
+  twoFAEnabled Boolean   @default(false)
+  mustChangePassword Boolean @default(false)
+  passwordResetRequested Boolean @default(false)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  student     Student?
+  teacher     Teacher?
+  departmentAdmin DepartmentAdmin?
+  enrollments Enrollment[]
+
+  // spätná väzba na registrácie na skúšky
+  examRegistrations ExamRegistration[]
+
+  // spätná väzba na známky (ako študent)
+  grades Grade[]
+
+  // spätná väzba na audit záznamy (1:N)
+  auditLogs AuditLog[]
+
+  // spätná väzba na žiadosti o ubytovanie (1:N)
+  housingApplications HousingApplication[]
+  StudyEnrollment     StudyEnrollment[]
+  FeeDecision         FeeDecision[]
+  attendanceMarked    AttendanceRecord[] @relation("AttendanceRecordedBy")
+  thesisTopics        ThesisTopic[]
+  surveyAnswers       SurveyAnswer[]
+  surveySubmissions   SurveySubmission[]
+  surveysCreated      Survey[]
+  announcements       Announcement[]
+
+  @@index([role])
+}
+
+// ===== Audit log =====
+model AuditLog {
+  id        String   @id @default(cuid())
+  timestamp DateTime @default(now())
+  userId    String
+  role      String
+  action    String
+  entity    String
+  entityId  String
+  diff      String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([timestamp])
+  @@index([entity, entityId])
+  @@index([userId])
+}
+
+model Student {
+  userId       String        @id
+  program      String
+  year         Int
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  enrollments  Enrollment[]
+  attendance   AttendanceRecord[]
+  thesisApplications ThesisApplication[]
+  profile      StudentProfile?
+  bankAccounts StudentBankAccount[]
+  // Structured link to study program (optional for backward compatibility)
+  programId    String?
+  studyProgram StudyProgram? @relation(fields: [programId], references: [id], onDelete: SetNull)
+  subjectSelections SubjectSelection[]
+}
+
+model Teacher {
+  userId       String            @id
+  dept         String
+  departmentId String?
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  teachMap     OfferingTeacher[]
+  department   Department?       @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+}
+
+// ===== Faculty / Department / Study Programs =====
+model Faculty {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  departments Department[]
+  programs    StudyProgram[]
+}
+
+model Department {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  facultyId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  faculty  Faculty        @relation(fields: [facultyId], references: [id], onDelete: Cascade)
+  programs StudyProgram[]
+  teachers Teacher[]
+  departmentAdmins DepartmentAdmin[]
+  surveys  Survey[]
+}
+
+// ===== Department Admins (role-scoped to exactly one department) =====
+model DepartmentAdmin {
+  userId       String   @id
+  departmentId String
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+
+  @@index([departmentId])
+}
+
+model StudyProgram {
+  id           String   @id @default(cuid())
+  code         String   @unique
+  name         String
+  degree       String // 'BC' | 'ING' | 'PHD'
+  facultyId    String
+  departmentId String
+  lengthYears  Int      @default(3)
+  ectsTotal    Int      @default(180)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  faculty    Faculty    @relation(fields: [facultyId], references: [id], onDelete: Cascade)
+  department Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+
+  students        Student[]
+  CurriculumEntry CurriculumEntry[]
+}
+
+// ===== Curriculum (program mapping of courses per year and semester) =====
+model CurriculumEntry {
+  id         String @id @default(cuid())
+  programId  String
+  courseId   String
+  year       Int
+  semester   String // 'ZS' | 'LS'
+  obligation String // 'P' | 'PV' | 'V'
+
+  program StudyProgram @relation(fields: [programId], references: [id], onDelete: Cascade)
+  course  Course       @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([programId, courseId, year, semester])
+  @@index([programId, year, semester])
+}
+
+// ===== Academic calendar =====
+model Term {
+  id       String  @id @default(cuid())
+  year     Int
+  season   String // "ZS" | "LS"
+  isActive Boolean @default(false)
+
+  offerings          CourseOffering[]
+  RegistrationWindow RegistrationWindow[]
+  StudyEnrollment    StudyEnrollment[]
+  FeeDecision        FeeDecision[]
+  subjectSelections  SubjectSelection[]
+
+  @@unique([year, season])
+}
+
+// ===== Courses & offerings =====
+model Course {
+  id        String @id @default(cuid())
+  code      String @unique
+  name      String
+  credits   Int
+  guarantor String
+
+  offerings CourseOffering[]
+
+  // prerequisites: this course requires other courses
+  prerequisites     CoursePrerequisite[] @relation("CoursePrereq_Course")
+  isPrerequisiteFor CoursePrerequisite[] @relation("CoursePrereq_Prereq")
+  CurriculumEntry   CurriculumEntry[]
+  subjectSelections SubjectSelection[]
+}
+
+model CourseOffering {
+  targetYear  Int?
+  targetGroup String?
+
+  id         String @id @default(cuid())
+  courseId   String
+  termId     String
+  capacity   Int
+  groupLabel String @default("")
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  term   Term   @relation(fields: [termId], references: [id], onDelete: Cascade)
+
+  teachers    OfferingTeacher[]
+  slots       TimetableSlot[]
+  enrollments Enrollment[]
+  attendanceRecords AttendanceRecord[]
+
+  // skúškové termíny a známky
+  examTerms ExamTerm[]
+  grades    Grade[]
+
+  @@unique([courseId, termId, groupLabel])
+  @@index([termId])
+}
+
+// M:N Teacher <-> Offering
+model OfferingTeacher {
+  id         String @id @default(cuid())
+  offeringId String
+  teacherId  String
+
+  offering CourseOffering @relation(fields: [offeringId], references: [id], onDelete: Cascade)
+  teacher  Teacher        @relation(fields: [teacherId], references: [userId], onDelete: Cascade)
+
+  @@unique([offeringId, teacherId])
+  @@index([teacherId])
+}
+
+// ===== Enrollments & timetable =====
+model Enrollment {
+  id         String   @id @default(cuid())
+  offeringId String
+  studentId  String
+  createdAt  DateTime @default(now())
+
+  offering CourseOffering @relation(fields: [offeringId], references: [id], onDelete: Cascade)
+  student  Student        @relation(fields: [studentId], references: [userId], onDelete: Cascade)
+
+  // (zachované z pôvodnej schémy)
+  User   User?   @relation(fields: [userId], references: [id])
+  userId String?
+
+  @@unique([offeringId, studentId])
+  @@index([studentId])
+}
+
+model TimetableSlot {
+  id         String @id @default(cuid())
+  offeringId String
+  weekday    String // expected: MON..SUN
+  startsAt   String // "08:00"
+  endsAt     String // "09:40"
+  room       String
+  slotType   String // expected: LECTURE/LAB/SEMINAR
+
+  offering CourseOffering @relation(fields: [offeringId], references: [id], onDelete: Cascade)
+  attendanceRecords AttendanceRecord[]
+
+  @@index([offeringId, weekday])
+}
+
+model AttendanceRecord {
+  id            String   @id @default(cuid())
+  offeringId    String
+  slotId        String
+  studentId     String
+  sessionDate   DateTime
+  status        String   @default("PRESENT") // PRESENT | ABSENT
+  note          String?
+  recordedById  String
+
+  offering   CourseOffering @relation(fields: [offeringId], references: [id], onDelete: Cascade)
+  slot       TimetableSlot  @relation(fields: [slotId], references: [id], onDelete: Cascade)
+  student    Student        @relation(fields: [studentId], references: [userId], onDelete: Cascade)
+  recordedBy User           @relation("AttendanceRecordedBy", fields: [recordedById], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, slotId, sessionDate])
+  @@index([slotId, sessionDate])
+  @@index([offeringId, sessionDate])
+}
+
+model ThesisTopic {
+  id           String   @id @default(cuid())
+  title        String
+  description  String?
+  goals        String?
+  department   String?
+  status       String   @default("PENDING") // PENDING | APPROVED | REJECTED
+  capacity     Int
+  supervisorId String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  approvedAt   DateTime?
+  decisionNote String?
+
+  supervisor  User               @relation(fields: [supervisorId], references: [id], onDelete: Cascade)
+  applications ThesisApplication[]
+
+  @@index([status])
+  @@index([supervisorId])
+}
+
+model ThesisApplication {
+  id        String   @id @default(cuid())
+  topicId   String
+  studentId String
+  status    String   @default("APPLIED") // APPLIED | APPROVED | REJECTED | WITHDRAWN
+  note      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  topic   ThesisTopic @relation(fields: [topicId], references: [id], onDelete: Cascade)
+  student Student     @relation(fields: [studentId], references: [userId], onDelete: Cascade)
+
+  @@unique([topicId, studentId])
+  @@index([studentId])
+}
+
+model StudentProfile {
+  studentId        String   @id
+  photoUrl         String?
+  chipCard         String?
+  studentNumber    String?
+  studyNumber      String?
+  birthDate        DateTime?
+  birthPlace       String?
+  personalId       String?
+  idCard           String?
+  passport         String?
+  citizenship      String?
+  maritalStatus    String?
+  medicalFitness   String?
+  permanentAddress String?
+  mailingAddress   String?
+  mailingCity      String?
+  phone            String?
+  phoneHome        String?
+  phoneMobile      String?
+  phoneOther       String?
+  emailPersonal    String?
+  bankAccount      String?
+  consentData      Boolean  @default(true)
+  consentOffers    Boolean  @default(true)
+  notes            String?
+  language         String?
+
+  student Student @relation(fields: [studentId], references: [userId], onDelete: Cascade)
+}
+
+model StudentBankAccount {
+  id         String   @id @default(cuid())
+  studentId  String
+  owner      String
+  bank       String
+  account    String
+  validFrom  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  student Student @relation(fields: [studentId], references: [userId], onDelete: Cascade)
+
+  @@index([studentId])
+}
+
+model SubjectSelection {
+  id        String   @id @default(cuid())
+  studentId String
+  termId    String
+  courseId  String
+  createdAt DateTime @default(now())
+
+  student Student @relation(fields: [studentId], references: [userId], onDelete: Cascade)
+  term    Term    @relation(fields: [termId], references: [id], onDelete: Cascade)
+  course  Course  @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, termId, courseId])
+  @@index([termId])
+}
+
+model Announcement {
+  id         String   @id @default(cuid())
+  title      String
+  message    String
+  severity   String   @default("INFO") // INFO | WARN | ALERT
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  createdById String
+
+  createdBy User @relation(fields: [createdById], references: [id], onDelete: Cascade)
+}
+
+model Survey {
+  id            String   @id @default(cuid())
+  title         String
+  description   String?
+  closesAt      DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  createdById   String
+  departmentId  String?
+
+  creator     User             @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  department  Department?      @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  questions   SurveyQuestion[]
+  answers     SurveyAnswer[]
+  submissions SurveySubmission[]
+
+  @@index([departmentId])
+}
+
+model SurveyQuestion {
+  id        String   @id @default(cuid())
+  surveyId  String
+  prompt    String
+  type      String   // rating | yes_no | choice | multi | text
+  required  Boolean  @default(true)
+  order     Int      @default(0)
+  config    String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  survey  Survey        @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  answers SurveyAnswer[]
+
+  @@index([surveyId])
+}
+
+model SurveyAnswer {
+  id         String   @id @default(cuid())
+  surveyId   String
+  questionId String
+  studentId  String
+  value      String
+  createdAt  DateTime @default(now())
+
+  survey   Survey         @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  question SurveyQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  student  User           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, studentId])
+  @@index([surveyId])
+  @@index([studentId])
+}
+
+model SurveySubmission {
+  id        String   @id @default(cuid())
+  surveyId  String
+  studentId String
+  comment   String?
+  createdAt DateTime @default(now())
+
+  survey  Survey @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  student User   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([surveyId, studentId])
+  @@index([surveyId])
+  @@index([studentId])
+}
+
+// ===== Rooms =====
+model Room {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  dept      String
+  capacity  Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([dept])
+}
+
+generator erd {
+  provider = "prisma-erd-generator"
+  output   = "./ERD.md"
+  // theme  = "light"
+  // title  = "AIS – ERD"
+}
+
+// ===== Exams =====
+model ExamTerm {
+  id         String   @id @default(cuid())
+  offeringId String
+  date       DateTime
+  room       String?
+  capacity   Int
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  offering      CourseOffering     @relation(fields: [offeringId], references: [id], onDelete: Cascade)
+  registrations ExamRegistration[]
+
+  @@index([offeringId])
+}
+
+model ExamRegistration {
+  id         String   @id @default(cuid())
+  examTermId String
+  studentId  String
+  createdAt  DateTime @default(now())
+
+  term    ExamTerm @relation(fields: [examTermId], references: [id], onDelete: Cascade)
+  student User     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([examTermId, studentId])
+  @@index([studentId])
+}
+
+model Grade {
+  id         String   @id @default(cuid())
+  offeringId String
+  studentId  String
+  ph         Int      @default(0) // priebežné body
+  zh         Int      @default(0) // záverečné body
+  total      Int      @default(0)
+  grade      String   @default("Fx")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  offering CourseOffering @relation(fields: [offeringId], references: [id], onDelete: Cascade)
+  student  User           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([offeringId, studentId])
+  @@index([studentId])
+}
+
+// ===== Course prerequisites =====
+model CoursePrerequisite {
+  id             String @id @default(cuid())
+  courseId       String
+  prereqCourseId String
+
+  course Course @relation(name: "CoursePrereq_Course", fields: [courseId], references: [id], onDelete: Cascade)
+  prereq Course @relation(name: "CoursePrereq_Prereq", fields: [prereqCourseId], references: [id], onDelete: Cascade)
+
+  @@unique([courseId, prereqCourseId])
+  @@index([prereqCourseId])
+}
+
+// ===== Housing Applications =====
+model HousingApplication {
+  id              String   @id @default(cuid())
+  studentId       String
+  preferredDormId String?
+  createdAt       DateTime @default(now())
+  status          String   @default("PENDING") // PENDING | APPROVED | REJECTED
+
+  // Inputs for scoring (normalized)
+  degreeStage        String  @default("BC") // BC | ING | PHD
+  weightedScoreBc    Float? // 0..100 (1 j = 1 b, max 100)
+  representation     Boolean @default(false)
+  asMembership       Boolean @default(false)
+  studentOrg         Boolean @default(false)
+  studentCouncil     Boolean @default(false)
+  studentPolice      Boolean @default(false)
+  writtenPraise      Boolean @default(false)
+  disciplinaryPunish Boolean @default(false)
+  orphanStatus       String  @default("NONE") // NONE | HALF | FULL
+  previousStudyIssue Boolean @default(false)
+  distanceKm         Int     @default(0) // 1 km = 1 b, cap 100
+
+  // Derived / decision
+  computedScore  Int?
+  decisionReason String?
+
+  student User  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  dorm    Dorm? @relation(fields: [preferredDormId], references: [id], onDelete: Restrict)
+
+  @@index([studentId])
+  @@index([status])
+}
+
+// ===== Registration Windows =====
+model RegistrationWindow {
+  id        String    @id @default(cuid())
+  type      String // 'SUBJECT_SELECTION' | 'COURSE_ENROLLMENT' | 'STUDY_ENROLLMENT'
+  termId    String?
+  startsAt  DateTime?
+  endsAt    DateTime?
+  isOpen    Boolean   @default(false)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  term Term? @relation(fields: [termId], references: [id], onDelete: SetNull)
+
+  @@index([type])
+}
+
+// ===== Study Enrollment submissions =====
+model StudyEnrollment {
+  id           String   @id @default(cuid())
+  studentId    String
+  termId       String?
+  createdAt    DateTime @default(now())
+  status       String   @default("SUBMITTED")
+  creditsTotal Int      @default(0)
+  note         String?
+
+  student User  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  term    Term? @relation(fields: [termId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, termId])
+  @@index([studentId])
+}
+
+// ===== Fee Decisions =====
+model FeeDecision {
+  id            String   @id @default(cuid())
+  studentId     String
+  termId        String
+  decisionDate  DateTime
+  feeType       String
+  dueDate       DateTime
+  amount        Float
+  accountNumber String
+  iban          String
+  vs            String
+  ss            String
+  paidAmount    Float    @default(0)
+  installments  Int      @default(0)
+
+  student User @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  term    Term @relation(fields: [termId], references: [id], onDelete: Cascade)
+
+  @@index([studentId, termId])
+}
+
+// ===== Dormitories (Internáty) =====
+model Dorm {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  address   String
+  capacity  Int?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  applications HousingApplication[]
+}
